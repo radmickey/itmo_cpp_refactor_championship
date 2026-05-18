@@ -1,0 +1,56 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [release, tsan]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+              gcc-13 g++-13 cmake ninja-build python3
+
+      - name: Configure (release)
+        if: matrix.mode == 'release'
+        env:
+          CC: gcc-13
+          CXX: g++-13
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Configure (tsan)
+        if: matrix.mode == 'tsan'
+        env:
+          CC: gcc-13
+          CXX: g++-13
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DITMO_SEARCH_TSAN=ON
+
+      - name: Generate dataset
+        run: python3 scripts/gen_dataset.py --count 5000 --out data/ads.jsonl
+
+      - name: Build
+        run: cmake --build build -j
+
+      - name: Run tests
+        env:
+          TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Smoke-run benchmarks (release only)
+        if: matrix.mode == 'release'
+        run: |
+          # Benchmarks are smoke-checked, not recorded as artifacts.
+          ITMO_SEARCH_DATA=$PWD/data/ads.jsonl \
+          ITMO_SEARCH_TOKENS=$PWD/data/tokens.json \
+            ./build/search_bench --benchmark_min_time=0.2s
